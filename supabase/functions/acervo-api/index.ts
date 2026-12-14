@@ -28,6 +28,13 @@ async function tokenOk(token: string) {
   return r.length > 0;
 }
 
+// A página atual de uma meta é sempre derivada: página inicial + páginas/dia × dias marcados + ajuste manual.
+// Recalcular a partir das marcações (em vez de somar/subtrair) impede que um toque errado deixe a contagem torta.
+async function recalcula(tx: any, id: string) {
+  await tx`update acervo.metas_leitura m set pagina_atual = greatest(0, m.pagina_inicial + m.paginas_por_dia *
+    (select count(*)::int from acervo.metas_leitura_dias d where d.meta_id = m.id) + m.ajuste) where m.id = ${id}`;
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
   const json = (d: object, s = 200) =>
@@ -127,36 +134,50 @@ Deno.serve(async (req) => {
           const [p] = await tx`select (${inicio}::date - ((extract(isodow from ${inicio}::date)::int) - 1))::date::text as seg,
             (case when ${ateFim} then ${inicio}::date + (${dias}::int - 1)
                   else ${inicio}::date - ((extract(isodow from ${inicio}::date)::int) - 1) + 6 end)::date::text as fim`;
-          if (b.id) {
+          let id = b.id;
+          if (id) {
             await tx`update acervo.metas_leitura set pagina_inicial = ${pi}, paginas_por_dia = ${ppd},
-              semana = ${p.seg}::date, data_inicio = ${inicio}::date, data_fim = ${p.fim}::date, ate_fim_livro = ${ateFim} where id = ${b.id}`;
+              semana = ${p.seg}::date, data_inicio = ${inicio}::date, data_fim = ${p.fim}::date, ate_fim_livro = ${ateFim} where id = ${id}`;
           } else {
-            await tx`insert into acervo.metas_leitura (livro_id, semana, data_inicio, data_fim, ate_fim_livro, pagina_inicial, pagina_atual, paginas_por_dia)
+            const [r] = await tx`insert into acervo.metas_leitura (livro_id, semana, data_inicio, data_fim, ate_fim_livro, pagina_inicial, pagina_atual, paginas_por_dia)
               values (${b.livro_id}, ${p.seg}::date, ${inicio}::date, ${p.fim}::date, ${ateFim}, ${pi}, ${pi}, ${ppd})
               on conflict (livro_id, semana) do update set data_inicio = excluded.data_inicio, data_fim = excluded.data_fim,
                 ate_fim_livro = excluded.ate_fim_livro, pagina_inicial = excluded.pagina_inicial,
-                pagina_atual = excluded.pagina_atual, paginas_por_dia = excluded.paginas_por_dia`;
+                paginas_por_dia = excluded.paginas_por_dia, ajuste = 0
+              returning id`;
+            id = r.id;
           }
+          await recalcula(tx, id);
         });
         return json({ ok: true });
       }
       case 'delete_meta':
         await sql`delete from acervo.metas_leitura where id = ${b.id}`;
         return json({ ok: true });
-      case 'set_pagina':
-        await sql`update acervo.metas_leitura set pagina_atual = ${int(b.pagina)} where id = ${b.id}`;
+      case 'set_pagina': {
+        // Edição manual da página: guarda só a diferença para o que as marcações indicam (ajuste).
+        const pagina = int(b.pagina);
+        await sql.begin(async (tx) => {
+          await tx`update acervo.metas_leitura m set pagina_atual = ${pagina}, ajuste = ${pagina} - (m.pagina_inicial + m.paginas_por_dia *
+            (select count(*)::int from acervo.metas_leitura_dias d where d.meta_id = m.id)) where m.id = ${b.id}`;
+        });
         return json({ ok: true });
+      }
       case 'toggle_dia': {
-        // Marcar um dia soma as páginas da meta à página atual; desmarcar desfaz.
+        // Marcar um dia soma as páginas da meta; desmarcar desfaz. A página é sempre recalculada das marcações.
         if (!isDate(b.dia)) throw new Error('dia inválido');
         await sql.begin(async (tx) => {
+          const [m] = await tx`select data_inicio::text as ini, data_fim::text as fim,
+            ((now() at time zone 'America/Sao_Paulo')::date)::text as hoje from acervo.metas_leitura where id = ${b.meta_id}`;
+          if (!m) throw new Error('meta não encontrada');
           if (b.feito) {
-            const r = await tx`insert into acervo.metas_leitura_dias (meta_id, dia) values (${b.meta_id}, ${b.dia}::date) on conflict do nothing returning 1 as x`;
-            if (r.length) await tx`update acervo.metas_leitura set pagina_atual = pagina_atual + paginas_por_dia where id = ${b.meta_id}`;
+            if (b.dia > m.hoje) throw new Error('Não dá para marcar um dia que ainda não chegou.');
+            if (b.dia < m.ini || b.dia > m.fim) throw new Error('Esse dia está fora do período da meta.');
+            await tx`insert into acervo.metas_leitura_dias (meta_id, dia) values (${b.meta_id}, ${b.dia}::date) on conflict do nothing`;
           } else {
-            const r = await tx`delete from acervo.metas_leitura_dias where meta_id = ${b.meta_id} and dia = ${b.dia}::date returning 1 as x`;
-            if (r.length) await tx`update acervo.metas_leitura set pagina_atual = greatest(0, pagina_atual - paginas_por_dia) where id = ${b.meta_id}`;
+            await tx`delete from acervo.metas_leitura_dias where meta_id = ${b.meta_id} and dia = ${b.dia}::date`;
           }
+          await recalcula(tx, b.meta_id);
         });
         return json({ ok: true });
       }

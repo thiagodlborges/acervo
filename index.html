@@ -215,6 +215,7 @@ function otimista(a, p) {
   else if (a === 'set_pagina') { const m = M(p.id); if (m) m.pagina_atual = Number(p.pagina); }
   else if (a === 'toggle_dia') {
     const m = M(p.meta_id), tem = st.dias.some(d => d.meta_id === p.meta_id && d.dia === p.dia);
+    if (p.feito && p.dia > ymd(new Date())) return false;
     if (p.feito && !tem) { st.dias.push({ meta_id: p.meta_id, dia: p.dia }); if (m) m.pagina_atual += m.paginas_por_dia; }
     else if (!p.feito && tem) { st.dias = st.dias.filter(d => !(d.meta_id === p.meta_id && d.dia === p.dia)); if (m) m.pagina_atual = Math.max(0, m.pagina_atual - m.paginas_por_dia); }
   } else return false;
@@ -432,7 +433,7 @@ function viewMeta(host) {
         <small>${m.paginas_por_dia} pág./dia · ${feitos.size}/${totalDias} dias · ${m.pagina_atual - m.pagina_inicial} pág. lidas${pct != null ? ` · ${pct}% do livro` : ''}${periodo}</small></div>
         <label class="pg">pág. <input type="number" min="0" value="${m.pagina_atual}" data-pg="${m.id}"></label>
         <button class="link" data-em="${m.id}">editar</button></div>
-      <div class="dias">${DIAS_SEM.map((n, i) => { const d = somaDias(st.semana, i), fora = d < m.data_inicio || d > m.data_fim; return `<button class="dia ${feitos.has(d) ? 'on' : ''} ${d === hoje ? 'hoje' : ''}" ${fora ? 'disabled style="opacity:.35"' : ''} data-m="${m.id}" data-d="${d}" aria-pressed="${feitos.has(d)}">${n}<br>${d.slice(8)}</button>`; }).join('')}</div>
+      <div class="dias">${DIAS_SEM.map((n, i) => { const d = somaDias(st.semana, i), fora = d < m.data_inicio || d > m.data_fim || (d > hoje && !feitos.has(d)); return `<button class="dia ${feitos.has(d) ? 'on' : ''} ${d === hoje ? 'hoje' : ''}" ${fora ? 'disabled style="opacity:.35"' : ''} data-m="${m.id}" data-d="${d}" aria-pressed="${feitos.has(d)}">${n}<br>${d.slice(8)}</button>`; }).join('')}</div>
       ${repete ? `<div style="display:flex;gap:8px"><button class="link" data-prox="${m.id}">Repetir na próxima semana</button></div>` : ''}</div>`;
   }).join('') : '<p class="muted">Nenhuma meta nesta semana.</p>';
   const M = id => st.metas.find(m => m.id === id);
